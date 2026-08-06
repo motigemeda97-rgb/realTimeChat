@@ -15,7 +15,6 @@ app.use(clerkMiddleware());
 app.get("/health", (req, res) => {
   res.status(200).json({ status: "ok" });
 });
-console.log(process.env.MONGODB_URI)
 app.listen(PORT, () => {
   connectDB();
   console.log("Server is running on port ",PORT);
