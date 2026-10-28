@@ -29,7 +29,7 @@ const messageSchema = new mongoose.Schema(
 );
 
 messageSchema.index(
-  { clientMessageId: 1 },
+  { senderId: 1, clientMessageId: 1 },
   {
     unique: true,
     partialFilterExpression: {
