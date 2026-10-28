@@ -42,193 +42,167 @@ const io = new Server(server, {
 
 io.on("connection", (socket) => {
   console.log("Socket connected:", socket.id);
+  socket.on(
+    "test-message",
+    async (message, contactId, clientMessageId, acknowledge) => {
+      try {
+        const validContactIds = [1, 2, 3];
 
- socket.on(
-  "test-message",
-  async (message, clientMessageId, acknowledge) => {
-    try {
-      console.log("Message from frontend:", message);
-      console.log("Client message ID:", clientMessageId);
-
-      if (
-        typeof clientMessageId !== "string" ||
-        !clientMessageId.trim()
-      ) {
-        if (typeof acknowledge === "function") {
-          acknowledge({
+        if (
+          !validContactIds.includes(Number(contactId)) ||
+          typeof message !== "string" ||
+          !message.trim() ||
+          typeof clientMessageId !== "string" ||
+          !clientMessageId.trim()
+        ) {
+          acknowledge?.({
             success: false,
-            error: "A valid message ID is required.",
+            error: "A valid contact and message are required.",
           });
+          return;
         }
 
-        return;
-      }
+        const conversationId = `demo-contact-${Number(contactId)}`;
 
-      let savedMessage = await Message.findOne({
-        clientMessageId,
-      });
+        let savedMessage = await Message.findOne({ clientMessageId });
 
-      if (!savedMessage) {
-        try {
-          savedMessage = await Message.create({
-            senderId: "test-sender",
-            receiverId: "test-receiver",
-            text: String(message),
-            clientMessageId,
-          });
-        } catch (error) {
-          // Another retry may have saved this ID at the same time.
-          if (error.code === 11000) {
-            savedMessage = await Message.findOne({
+        if (!savedMessage) {
+          try {
+            savedMessage = await Message.create({
+              senderId: "test-sender",
+              receiverId: conversationId,
+              text: message.trim(),
               clientMessageId,
             });
-
-            if (!savedMessage) {
+          } catch (error) {
+            if (error.code === 11000) {
+              savedMessage = await Message.findOne({ clientMessageId });
+              if (!savedMessage) throw error;
+            } else {
               throw error;
             }
-          } else {
-            throw error;
           }
         }
-      }
 
-      console.log("Message confirmed in MongoDB:", savedMessage._id);
-
-      socket.emit("message-saved", savedMessage);
-
-      socket.emit(
-        "test-reply",
-        "Message saved successfully to MongoDB!"
-      );
-
-      if (typeof acknowledge === "function") {
-        acknowledge({
-          success: true,
-          message: savedMessage,
-        });
-      }
-    } catch (error) {
-      console.error("Error saving message:", error.message);
-
-      socket.emit("test-error", "The message could not be saved.");
-
-      if (typeof acknowledge === "function") {
-        acknowledge({
+        socket.emit("message-saved", savedMessage);
+        acknowledge?.({ success: true, message: savedMessage });
+      } catch (error) {
+        console.error("Error saving message:", error.message);
+        acknowledge?.({
           success: false,
           error: "The message could not be saved. Please try again.",
         });
       }
     }
-  }
-);
-
-  // Missions 13–16: Load the latest 50 messages.
-socket.on("get-test-messages", async (acknowledge) => {
+  );
+socket.on("get-test-messages", async ({ contactId } = {}, acknowledge) => {
   try {
-    const messages = await Message.find({
+    const id = Number(contactId);
+
+    if (![1, 2, 3].includes(id)) {
+      acknowledge?.({
+        success: false,
+        error: "A valid contact is required.",
+      });
+      return;
+    }
+
+    const receiverIds =
+      id === 1
+        ? ["demo-contact-1", "test-receiver"]
+        : [`demo-contact-${id}`];
+
+    const history = await Message.find({
       senderId: "test-sender",
-      receiverId: "test-receiver",
+      receiverId: { $in: receiverIds },
     })
       .sort({ createdAt: -1, _id: -1 })
       .limit(50);
 
-    const history = messages.reverse();
+    history.reverse();
 
-    console.log("Retrieved messages:", history.length);
+    socket.emit("test-history", {
+      contactId: id,
+      messages: history,
+    });
 
-    socket.emit("test-history", history);
-
-    if (typeof acknowledge === "function") {
-      acknowledge({ success: true });
-    }
+    acknowledge?.({ success: true, count: history.length });
   } catch (error) {
-    console.error("Error retrieving messages:", error.message);
+    console.error("Error loading message history:", error.message);
 
-    socket.emit("test-error", "Could not retrieve message history.");
+    acknowledge?.({
+      success: false,
+      error: "Could not load messages. Please try again.",
+    });
+  }
+});
+socket.on(
+  "get-older-messages",
+  async ({ contactId, oldestCreatedAt, oldestId } = {}) => {
+    try {
+      const id = Number(contactId);
 
-    if (typeof acknowledge === "function") {
-      acknowledge({
-        success: false,
-        error: "Could not retrieve message history.",
+      if (![1, 2, 3].includes(id)) {
+        socket.emit("older-messages-error", {
+          contactId: id,
+          error: "A valid contact is required.",
+        });
+        return;
+      }
+
+      const cursorDate = new Date(oldestCreatedAt);
+
+      if (
+        !oldestCreatedAt ||
+        Number.isNaN(cursorDate.getTime()) ||
+        !mongoose.isValidObjectId(oldestId)
+      ) {
+        socket.emit("older-messages-error", {
+          contactId: id,
+          error: "Invalid message pagination cursor.",
+        });
+        return;
+      }
+
+      // Include the old test history only in Abel's conversation.
+      const receiverIds =
+        id === 1
+          ? ["demo-contact-1", "test-receiver"]
+          : [`demo-contact-${id}`];
+
+      const olderMessages = await Message.find({
+        senderId: "test-sender",
+        receiverId: { $in: receiverIds },
+        $or: [
+          { createdAt: { $lt: cursorDate } },
+          {
+            createdAt: cursorDate,
+            _id: { $lt: new mongoose.Types.ObjectId(oldestId) },
+          },
+        ],
+      })
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(51);
+
+      const hasMore = olderMessages.length > 50;
+      const messages = olderMessages.slice(0, 50).reverse();
+
+      socket.emit("older-messages-loaded", {
+        contactId: id,
+        messages,
+        hasMore,
+      });
+    } catch (error) {
+      console.error("Error loading older messages:", error.message);
+
+      socket.emit("older-messages-error", {
+        contactId: Number(contactId),
+        error: "Could not load older messages. Please try again.",
       });
     }
   }
-});
-  // Mission 18: Load older messages with smart pagination.
-  socket.on(
-    "get-older-messages",
-    async ({ oldestCreatedAt, oldestId } = {}) => {
-      try {
-        if (
-          typeof oldestCreatedAt !== "string" ||
-          typeof oldestId !== "string" ||
-          !mongoose.isValidObjectId(oldestId)
-        ) {
-          socket.emit(
-            "older-messages-error",
-            "Invalid pagination cursor."
-          );
-          return;
-        }
+);
 
-        const oldestDate = new Date(oldestCreatedAt);
-
-        if (Number.isNaN(oldestDate.getTime())) {
-          socket.emit(
-            "older-messages-error",
-            "Invalid message timestamp."
-          );
-          return;
-        }
-
-        const oldestObjectId = new mongoose.Types.ObjectId(oldestId);
-
-        const olderMessages = await Message.find({
-          senderId: "test-sender",
-          receiverId: "test-receiver",
-          $or: [
-            { createdAt: { $lt: oldestDate } },
-            {
-              createdAt: oldestDate,
-              _id: { $lt: oldestObjectId },
-            },
-          ],
-        })
-          .sort({ createdAt: -1, _id: -1 })
-          .limit(51);
-
-        // The extra message tells us whether another batch exists.
-        const hasMore = olderMessages.length > 50;
-
-        // Return no more than 50, in chronological order.
-        const messagesToSend = olderMessages
-          .slice(0, 50)
-          .reverse();
-
-        console.log(
-          "Older messages returned:",
-          messagesToSend.length,
-          "| More available:",
-          hasMore
-        );
-
-        socket.emit("older-messages-loaded", {
-          messages: messagesToSend,
-          hasMore,
-        });
-      } catch (error) {
-        console.error(
-          "Error retrieving older messages:",
-          error.message
-        );
-
-        socket.emit(
-          "older-messages-error",
-          "Could not load older messages. Please try again."
-        );
-      }
-    }
-  );
 
   // Log when a client disconnects.
   socket.on("disconnect", () => {

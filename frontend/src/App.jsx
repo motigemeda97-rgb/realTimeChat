@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+
+import { useState, useEffect, useRef } from "react";
 import { socket } from "./socket";
 import {
   Show,
@@ -7,6 +8,7 @@ import {
   UserButton,
 } from "@clerk/react";
 import "./App.css";
+
 function formatMessageTime(dateString) {
   const messageDate = new Date(dateString);
   const now = new Date();
@@ -56,169 +58,309 @@ const contacts = [
 function App() {
   const [search, setSearch] = useState("");
   const [selectedContact, setSelectedContact] = useState(null);
-const [messages, setMessages] = useState([]);
-const [isLoadingOlderMessages, setIsLoadingOlderMessages] = useState(false);
-const [hasOlderMessages, setHasOlderMessages] = useState(true);
-const [newMessage, setNewMessage] = useState("");
-const [isLoadingMessages, setIsLoadingMessages] = useState(true);
-const [connectionError, setConnectionError] = useState("");
-const [sendStatus, setSendStatus] = useState("idle");
-const [pendingMessage, setPendingMessage] = useState(null);
+  const [messages, setMessages] = useState([]);
+  const [isLoadingOlderMessages, setIsLoadingOlderMessages] =
+    useState(false);
+  const [hasOlderMessages, setHasOlderMessages] = useState(true);
+  const [newMessage, setNewMessage] = useState("");
+  const [isLoadingMessages, setIsLoadingMessages] = useState(false);
+  const [connectionError, setConnectionError] = useState("");
+  const [sendStatus, setSendStatus] = useState("idle");
+  const [pendingMessage, setPendingMessage] = useState(null);
 
-const loadOlderMessages = () => {
-  if (
-    isLoadingOlderMessages ||
-    !hasOlderMessages ||
-    messages.length === 0
-  ) {
-    return;
-  }
+  const selectedContactRef = useRef(selectedContact);
+  selectedContactRef.current = selectedContact;
 
-  const oldestMessage = messages[0];
+  const requestHistory = (contactId) => {
+    socket.timeout(8000).emit(
+      "get-test-messages",
+      { contactId },
+      (timeoutError, response) => {
+        if (selectedContactRef.current?.id !== contactId) {
+          return;
+        }
 
-  setIsLoadingOlderMessages(true);
-  setConnectionError("");
-
-  socket.emit("get-older-messages", {
-    oldestCreatedAt: oldestMessage.createdAt,
-    oldestId: oldestMessage._id,
-  });
-};
-
-
-useEffect(() => {
-  socket.on("test-reply", (message) => {
-    console.log("Reply from server:", message);
-  });
-socket.on("message-saved", (savedMessage) => {
-  console.log("Saved message received:", savedMessage);
-
-  setMessages((previousMessages) => {
-    const alreadyExists = previousMessages.some(
-      (message) => message._id === savedMessage._id
+        if (timeoutError || !response?.success) {
+          setIsLoadingMessages(false);
+          setConnectionError(
+            response?.error ||
+              "Could not load messages. Please try again."
+          );
+        }
+      }
     );
+  };
 
-    if (alreadyExists) {
-      return previousMessages;
+  const loadOlderMessages = () => {
+    if (
+      !selectedContact ||
+      !socket.connected ||
+      isLoadingOlderMessages ||
+      !hasOlderMessages ||
+      messages.length === 0
+    ) {
+      return;
     }
 
-    return [...previousMessages, savedMessage];
-  });
-});
+    const oldestMessage = messages[0];
+    const contactId = selectedContact.id;
 
-  socket.on("connect", () => {
-  console.log("Connected to chat server:", socket.id);
-  setConnectionError("");
-  setIsLoadingMessages(true);
+    setIsLoadingOlderMessages(true);
+    setConnectionError("");
 
-  socket.timeout(8000).emit(
-    "get-test-messages",
-    (timeoutError, response) => {
-      if (timeoutError || !response) {
-        setConnectionError(
-          "Loading messages timed out. Please reconnect and try again."
-        );
-        setIsLoadingMessages(false);
+    socket.emit("get-older-messages", {
+      contactId,
+      oldestCreatedAt: oldestMessage.createdAt,
+      oldestId: oldestMessage._id,
+    });
+  };
+
+  useEffect(() => {
+    const handleTestReply = (message) => {
+      console.log("Reply from server:", message);
+    };
+
+    const handleMessageSaved = (savedMessage) => {
+      const currentContact = selectedContactRef.current;
+
+      if (!currentContact) {
         return;
       }
 
-      if (!response.success) {
-        setConnectionError(
-          response.error || "Could not retrieve message history."
+      // Ignore messages belonging to another conversation.
+      if (
+        savedMessage.receiverId !==
+        `demo-contact-${currentContact.id}`
+      ) {
+        return;
+      }
+
+      setMessages((previousMessages) => {
+        const alreadyExists = previousMessages.some(
+          (message) => message._id === savedMessage._id
         );
-        setIsLoadingMessages(false);
+
+        if (alreadyExists) {
+          return previousMessages;
+        }
+
+        return [...previousMessages, savedMessage];
+      });
+    };
+
+    const handleConnect = () => {
+      console.log("Connected to chat server:", socket.id);
+      setConnectionError("");
+
+      const contact = selectedContactRef.current;
+
+      if (contact) {
+        setIsLoadingMessages(true);
+        requestHistory(contact.id);
       }
-    }
-  );
-});
-  socket.on("connect_error", (error) => {
-  console.error("Socket connection failed:", error.message);
-  setConnectionError("Unable to connect to the chat server. Please try again.");
-  setIsLoadingMessages(false);
-});
-socket.on("test-error", (errorMessage) => {
-  console.error("Server error:", errorMessage);
+    };
 
-  setConnectionError(errorMessage);
-  setIsLoadingMessages(false);
-  setIsLoadingOlderMessages(false);
-});
+    const handleConnectError = (error) => {
+      console.error("Socket connection failed:", error.message);
+      setConnectionError(
+        "Unable to connect to the chat server. Please try again."
+      );
+      setIsLoadingMessages(false);
+    };
 
-socket.on("test-history", (history) => {
-  console.log("Message history from MongoDB:", history);
+    const handleTestError = (errorMessage) => {
+      console.error("Server error:", errorMessage);
+      setConnectionError(
+        typeof errorMessage === "string"
+          ? errorMessage
+          : errorMessage?.error || "A server error occurred."
+      );
+      setIsLoadingMessages(false);
+      setIsLoadingOlderMessages(false);
+    };
 
-  setMessages((previousMessages) => {
-    const messagesById = new Map();
-
-    for (const message of history) {
-      messagesById.set(message._id, message);
-    }
-
-    for (const message of previousMessages) {
-      if (!messagesById.has(message._id)) {
-        messagesById.set(message._id, message);
+    const handleTestHistory = ({
+      contactId,
+      messages: history,
+    }) => {
+      if (selectedContactRef.current?.id !== contactId) {
+        return;
       }
-    }
 
-    return Array.from(messagesById.values()).sort(
-      (a, b) => new Date(a.createdAt) - new Date(b.createdAt)
-    );
-  });
+      setMessages(history);
+      setHasOlderMessages(history.length === 50);
+      setIsLoadingMessages(false);
+      setIsLoadingOlderMessages(false);
+      setConnectionError("");
+    };
 
-  setIsLoadingMessages(false);
-});
-
-
-socket.on("older-messages-loaded", ({ messages: olderMessages, hasMore }) => {
-  console.log("Older messages received:", olderMessages.length);
-
-  setMessages((previousMessages) => {
-    const messagesById = new Map();
-
-    for (const message of olderMessages) {
-      messagesById.set(message._id, message);
-    }
-
-    for (const message of previousMessages) {
-      if (!messagesById.has(message._id)) {
-        messagesById.set(message._id, message);
+    const handleOlderMessagesLoaded = ({
+      contactId,
+      messages: olderMessages,
+      hasMore,
+    }) => {
+      if (selectedContactRef.current?.id !== contactId) {
+        return;
       }
-    }
 
-    return Array.from(messagesById.values()).sort(
-      (a, b) => new Date(a.createdAt) - new Date(b.createdAt)
-    );
-  });
+      setMessages((currentMessages) => {
+        const existingIds = new Set(
+          currentMessages.map((message) => message._id)
+        );
 
-  setHasOlderMessages(hasMore);
-  setIsLoadingOlderMessages(false);
-});
+        const uniqueOlderMessages = olderMessages.filter(
+          (message) => !existingIds.has(message._id)
+        );
 
-socket.on("older-messages-error", (errorMessage) => {
-  console.error("Could not load older messages:", errorMessage);
-  setIsLoadingOlderMessages(false);
-  setConnectionError(errorMessage);
-});
+        return [...uniqueOlderMessages, ...currentMessages];
+      });
 
+      setHasOlderMessages(hasMore);
+      setIsLoadingOlderMessages(false);
+    };
 
-  socket.connect();
+    const handleOlderMessagesError = (payload) => {
+      const contactId = payload?.contactId;
+      const errorMessage =
+        payload?.error || "Could not load older messages.";
+
+      if (selectedContactRef.current?.id !== contactId) {
+        return;
+      }
+
+      console.error("Could not load older messages:", errorMessage);
+      setIsLoadingOlderMessages(false);
+      setConnectionError(errorMessage);
+    };
+
+    socket.on("test-reply", handleTestReply);
+    socket.on("message-saved", handleMessageSaved);
+    socket.on("connect", handleConnect);
+    socket.on("connect_error", handleConnectError);
+    socket.on("test-error", handleTestError);
+    socket.on("test-history", handleTestHistory);
+    socket.on("older-messages-loaded", handleOlderMessagesLoaded);
+    socket.on("older-messages-error", handleOlderMessagesError);
+
+    socket.connect();
 
     return () => {
-  socket.off("test-reply");
-  socket.off("message-saved");
-  socket.off("connect");
-  socket.off("connect_error");
-  socket.off("test-error");
-  socket.off("test-history");
-  socket.off("older-messages-loaded");
-  socket.off("older-messages-error");
-  socket.disconnect();
-};
-}, []);
+      socket.off("test-reply", handleTestReply);
+      socket.off("message-saved", handleMessageSaved);
+      socket.off("connect", handleConnect);
+      socket.off("connect_error", handleConnectError);
+      socket.off("test-error", handleTestError);
+      socket.off("test-history", handleTestHistory);
+      socket.off(
+        "older-messages-loaded",
+        handleOlderMessagesLoaded
+      );
+      socket.off(
+        "older-messages-error",
+        handleOlderMessagesError
+      );
+      socket.disconnect();
+    };
+  }, []);
+
+  // Load the selected contact's history whenever the selection changes.
+  useEffect(() => {
+    if (!selectedContact) {
+      setMessages([]);
+      setIsLoadingMessages(false);
+      setIsLoadingOlderMessages(false);
+      setHasOlderMessages(true);
+      return;
+    }
+
+    const contactId = selectedContact.id;
+
+    setMessages([]);
+    setIsLoadingMessages(true);
+    setIsLoadingOlderMessages(false);
+    setHasOlderMessages(true);
+    setConnectionError("");
+    setSendStatus("idle");
+    setPendingMessage(null);
+
+    if (socket.connected) {
+      requestHistory(contactId);
+    }
+  }, [selectedContact]);
 
   const filteredContacts = contacts.filter((contact) =>
     contact.name.toLowerCase().includes(search.toLowerCase())
   );
+
+  const handleSendMessage = () => {
+    const message = newMessage.trim();
+    const contactId = selectedContact?.id;
+
+    if (
+      !message ||
+      !contactId ||
+      sendStatus === "sending"
+    ) {
+      return;
+    }
+
+    if (!socket.connected) {
+      setSendStatus("failed");
+      setConnectionError(
+        "You're disconnected. Reconnect before sending your message."
+      );
+      return;
+    }
+
+    let clientMessageId;
+
+    if (pendingMessage && pendingMessage.text === message) {
+      clientMessageId = pendingMessage.id;
+    } else {
+      clientMessageId = crypto.randomUUID();
+
+      setPendingMessage({
+        text: message,
+        id: clientMessageId,
+      });
+    }
+
+    setSendStatus("sending");
+    setConnectionError("");
+
+    socket.timeout(5000).emit(
+      "test-message",
+      message,
+      contactId,
+      clientMessageId,
+      (timeoutError, response) => {
+        if (selectedContactRef.current?.id !== contactId) {
+          return;
+        }
+
+        if (timeoutError || !response) {
+          setSendStatus("failed");
+          setConnectionError(
+            "The server did not respond. Please try again."
+          );
+          return;
+        }
+
+        if (response.success) {
+          setNewMessage("");
+          setPendingMessage(null);
+          setConnectionError("");
+          setSendStatus("sent");
+        } else {
+          setSendStatus("failed");
+          setConnectionError(
+            response.error ||
+              "Message could not be sent. Please try again."
+          );
+        }
+      }
+    );
+  };
 
   return (
     <>
@@ -229,8 +371,8 @@ socket.on("older-messages-error", (errorMessage) => {
             <p className="eyebrow">YOUR SPACE TO CONNECT</p>
             <h1>Conversations that bring us closer.</h1>
             <p className="auth-description">
-              Sign in to enter your messaging workspace, or create an account
-              to get started.
+              Sign in to enter your messaging workspace, or create an
+              account to get started.
             </p>
 
             <div className="auth-actions">
@@ -276,13 +418,8 @@ socket.on("older-messages-error", (errorMessage) => {
                 placeholder="Search people..."
                 aria-label="Search contacts"
                 value={search}
-onChange={(event) => {
-  setNewMessage(event.target.value);
-  if (sendStatus !== "sending") {
-    setSendStatus("idle");
-    setPendingMessage(null);
-  }
-}}              />
+                onChange={(event) => setSearch(event.target.value)}
+              />
 
               <div className="contact-list">
                 {filteredContacts.map((contact) => (
@@ -334,132 +471,100 @@ onChange={(event) => {
                 <span className="avatar large">
                   {selectedContact.initials}
                 </span>
+
                 <h2>{selectedContact.name}</h2>
-                <p>Saved test messages from MongoDB:</p>
+                <p>Your conversation with {selectedContact.name}</p>
 
+                <div className="message-history">
+                  {connectionError && (
+                    <p role="alert">{connectionError}</p>
+                  )}
 
-<div className="message-history">
-  {connectionError && (
-    <p role="alert">{connectionError}</p>
-  )}
+                  {isLoadingMessages ? (
+                    <p>Loading messages...</p>
+                  ) : messages.length === 0 ? (
+                    <div className="empty-chat">
+                      <h3>No messages yet 👋</h3>
+                      <p>
+                        Start the conversation by sending your first
+                        message.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      {hasOlderMessages && (
+                        <button
+                          type="button"
+                          onClick={loadOlderMessages}
+                          disabled={isLoadingOlderMessages}
+                        >
+                          {isLoadingOlderMessages
+                            ? "Loading older messages..."
+                            : "Load Older Messages"}
+                        </button>
+                      )}
 
-  {isLoadingMessages ? (
-    <p>Loading messages...</p>
-  ) : messages.length === 0 ? (
-    <p>No saved messages found.</p>
-  ) : (
-    <>
-      {hasOlderMessages && (
-        <button
-          type="button"
-          onClick={loadOlderMessages}
-          disabled={isLoadingOlderMessages}
-        >
-          {isLoadingOlderMessages
-            ? "Loading older messages..."
-            : "Load Older Messages"}
-        </button>
-      )}
+                      {messages.map((message) => (
+                        <div
+                          className="message-item"
+                          key={message._id}
+                        >
+                          <p>{message.text}</p>
+                          <small>
+                            {formatMessageTime(message.createdAt)}
+                          </small>
+                        </div>
+                      ))}
+                    </>
+                  )}
+                </div>
 
-      {messages.map((message) => (
-        <div className="message-item" key={message._id}>
-          <p>{message.text}</p>
-          <small>
-            {formatMessageTime(message.createdAt)}
-          </small>
-        </div>
-      ))}
-    </>
-  )}
-</div>
+                <div className="message-composer">
+                  <input
+                    className="message-input"
+                    type="text"
+                    placeholder="Write a message..."
+                    aria-label="Write a message"
+                    value={newMessage}
+                    onChange={(event) => {
+                      setNewMessage(event.target.value);
 
+                      if (sendStatus !== "sending") {
+                        setSendStatus("idle");
+                      }
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        handleSendMessage();
+                      }
+                    }}
+                  />
 
-<div className="message-composer">
-<input
-  className="message-input"
-  type="text"
-  placeholder="Write a message..."
-  aria-label="Write a message"
-  value={newMessage}
-  onChange={(event) => {
-    setNewMessage(event.target.value);
+                  <button
+                    className="send-button"
+                    type="button"
+                    disabled={
+                      !newMessage.trim() ||
+                      sendStatus === "sending"
+                    }
+                    onClick={handleSendMessage}
+                  >
+                    {sendStatus === "sending"
+                      ? "Sending..."
+                      : sendStatus === "sent"
+                        ? "Sent ✓"
+                        : sendStatus === "failed"
+                          ? "Retry"
+                          : "Send"}
+                  </button>
+                </div>
 
-    if (sendStatus !== "sending") {
-      setSendStatus("idle");
-    }
-  }}
-  /> <button
-  className="send-button"
-  type="button"
-  disabled={!newMessage.trim() || sendStatus === "sending"}
-  onClick={() => {
-    const message = newMessage.trim();
-
-    if (!message || sendStatus === "sending") return;
-
-    let clientMessageId;
-
-    if (pendingMessage && pendingMessage.text === message) {
-      clientMessageId = pendingMessage.id;
-    } else {
-      clientMessageId = crypto.randomUUID();
-
-      setPendingMessage({
-        text: message,
-        id: clientMessageId,
-      });
-    }
-
-    setSendStatus("sending");
-    setConnectionError("");
-
-    socket.timeout(5000).emit(
-      "test-message",
-      message,
-      clientMessageId,
-      (timeoutError, response) => {
-        if (timeoutError || !response) {
-          setSendStatus("failed");
-          setConnectionError(
-            "The server did not respond. Please try again."
-          );
-          return;
-        }
-
-        if (response.success) {
-          setNewMessage("");
-          setPendingMessage(null);
-          setConnectionError("");
-          setSendStatus("sent");
-        } else {
-          setSendStatus("failed");
-          setConnectionError(
-            response.error ||
-              "Message could not be sent. Please try again."
-          );
-        }
-      }
-    );
-  }}
->
-  {sendStatus === "sending"
-    ? "Sending..."
-    : sendStatus === "sent"
-      ? "Sent ✓"
-      : sendStatus === "failed"
-        ? "Retry"
-        : "Send"}
-</button>
-
-</div>
-
-<button
-  className="secondary-button"
-  onClick={() => setSelectedContact(null)}
->
-  Back to welcome screen
-</button>
-
+                <button
+                  className="secondary-button"
+                  onClick={() => setSelectedContact(null)}
+                >
+                  Back to welcome screen
+                </button>
               </div>
             ) : (
               <div className="welcome-panel">
@@ -467,8 +572,8 @@ onChange={(event) => {
                 <p className="eyebrow">WELCOME TO CONNECT</p>
                 <h1>Your conversations, all in one place.</h1>
                 <p>
-                  Choose a person from the sidebar to explore your messaging
-                  workspace.
+                  Choose a person from the sidebar to explore your
+                  messaging workspace.
                 </p>
                 <span className="preview-label">
                   INTERFACE PREVIEW
