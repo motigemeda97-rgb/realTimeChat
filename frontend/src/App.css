@@ -399,6 +399,17 @@ input:focus-visible {
   border-radius: 50%;
   background: var(--accent);
 }
+.connection-indicator.connected {
+  background: #22c55e;
+}
+
+.connection-indicator.connecting {
+  background: #eab308;
+}
+
+.connection-indicator.disconnected {
+  background: #ef4444;
+}
 
 
 .conversation-panel {

@@ -72,6 +72,7 @@ const {
   const [newMessage, setNewMessage] = useState("");
   const [isLoadingMessages, setIsLoadingMessages] = useState(false);
   const [connectionError, setConnectionError] = useState("");
+  const [connectionStatus, setConnectionStatus] = useState("disconnected");
   const [sendStatus, setSendStatus] = useState("idle");
   const [pendingMessage, setPendingMessage] = useState(null);
 
@@ -159,24 +160,34 @@ const {
     };
 
     const handleConnect = () => {
-      console.log("Connected to chat server:", socket.id);
-      setConnectionError("");
+  setConnectionStatus("connected");
+  console.log("Connected to chat server:", socket.id);
+  setConnectionError("");
 
-      const contact = selectedContactRef.current;
+  const contact = selectedContactRef.current;
 
-      if (contact) {
-        setIsLoadingMessages(true);
-        requestHistory(contact.id);
-      }
-    };
-
+  if (contact) {
+    setIsLoadingMessages(true);
+    requestHistory(contact.id);
+  }
+};
     const handleConnectError = (error) => {
-      console.error("Socket connection failed:", error.message);
-      setConnectionError(
-        "Unable to connect to the chat server. Please try again."
-      );
-      setIsLoadingMessages(false);
-    };
+  setConnectionStatus("disconnected");
+  console.error("Socket connection failed:", error.message);
+  setConnectionError(
+    "Unable to connect to the chat server. Please try again."
+  );
+  setIsLoadingMessages(false);
+};
+
+const handleDisconnect = (reason) => {
+  setConnectionStatus("disconnected");
+  console.warn("Disconnected from chat server:", reason);
+};
+
+const handleReconnectAttempt = () => {
+  setConnectionStatus("connecting");
+};
 
     const handleTestError = (errorMessage) => {
       console.error("Server error:", errorMessage);
@@ -247,6 +258,8 @@ const {
     socket.on("message-saved", handleMessageSaved);
     socket.on("connect", handleConnect);
     socket.on("connect_error", handleConnectError);
+    socket.on("disconnect", handleDisconnect);
+    socket.io.on("reconnect_attempt", handleReconnectAttempt);
     socket.on("test-error", handleTestError);
     socket.on("test-history", handleTestHistory);
     socket.on("older-messages-loaded", handleOlderMessagesLoaded);
@@ -263,12 +276,15 @@ const {
         });
     };
 
+    setConnectionStatus("connecting");
     socket.connect();
     return () => {
       socket.off("test-reply", handleTestReply);
       socket.off("message-saved", handleMessageSaved);
       socket.off("connect", handleConnect);
       socket.off("connect_error", handleConnectError);
+      socket.off("disconnect", handleDisconnect);
+      socket.io.off("reconnect_attempt", handleReconnectAttempt);
       socket.off("test-error", handleTestError);
       socket.off("test-history", handleTestHistory);
       socket.off(
@@ -482,9 +498,18 @@ const {
             </div>
 
             <footer className="sidebar-footer">
-              <span className="connection-indicator" />
-              <span>Workspace preview</span>
-            </footer>
+  <span
+    className={`connection-indicator ${connectionStatus}`}
+    aria-hidden="true"
+  />
+  <span role="status" aria-live="polite">
+    {connectionStatus === "connected"
+      ? "Connected"
+      : connectionStatus === "connecting"
+        ? "Connecting..."
+        : "Disconnected"}
+  </span>
+</footer>
           </aside>
 
           <section className="conversation-panel">
