@@ -1,4 +1,4 @@
-
+import "./App.css";
 import { useState, useEffect, useRef } from "react";
 import { socket } from "./socket";
 import {
@@ -6,8 +6,9 @@ import {
   SignInButton,
   SignUpButton,
   UserButton,
+  useUser,
+  useAuth,
 } from "@clerk/react";
-import "./App.css";
 
 function formatMessageTime(dateString) {
   const messageDate = new Date(dateString);
@@ -56,6 +57,12 @@ const contacts = [
 ];
 
 function App() {
+  const { user, isLoaded } = useUser();
+const {
+  getToken,
+  isLoaded: authLoaded,
+  isSignedIn,
+} = useAuth();
   const [search, setSearch] = useState("");
   const [selectedContact, setSelectedContact] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -116,6 +123,9 @@ function App() {
   };
 
   useEffect(() => {
+        if (!authLoaded || !isSignedIn) {
+      return;
+    }
     const handleTestReply = (message) => {
       console.log("Reply from server:", message);
     };
@@ -242,8 +252,18 @@ function App() {
     socket.on("older-messages-loaded", handleOlderMessagesLoaded);
     socket.on("older-messages-error", handleOlderMessagesError);
 
-    socket.connect();
+    socket.auth = (callback) => {
+      getToken()
+        .then((token) => {
+          callback({ token: token || "" });
+        })
+        .catch((error) => {
+          console.error("Could not get Clerk token:", error);
+          callback({ token: "" });
+        });
+    };
 
+    socket.connect();
     return () => {
       socket.off("test-reply", handleTestReply);
       socket.off("message-saved", handleMessageSaved);
@@ -261,9 +281,7 @@ function App() {
       );
       socket.disconnect();
     };
-  }, []);
-
-  // Load the selected contact's history whenever the selection changes.
+  }, [authLoaded, isSignedIn, getToken]);
   useEffect(() => {
     if (!selectedContact) {
       setMessages([]);
@@ -397,7 +415,11 @@ function App() {
               <div className="brand-mark">C</div>
               <div>
                 <h2>Connect</h2>
-                <p>Your conversations</p>
+<p>
+  {isLoaded
+    ? user?.fullName || user?.primaryEmailAddress?.emailAddress || "Your conversations"
+    : "Loading account..."}
+</p>
               </div>
               <div className="account-button">
                 <UserButton />

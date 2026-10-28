@@ -1,4 +1,4 @@
-
+import { verifyToken } from "@clerk/backend";
 import express from "express";
 import http from "http";
 import dotenv from "dotenv";
@@ -39,9 +39,34 @@ const io = new Server(server, {
     credentials: true,
   },
 });
+io.use(async (socket, next) => {
+  try {
+    const token = socket.handshake.auth?.token;
+
+    if (typeof token !== "string" || !token.trim()) {
+      return next(new Error("Authentication required."));
+    }
+
+    const verifiedToken = await verifyToken(token, {
+      secretKey: process.env.CLERK_SECRET_KEY,
+    });
+
+    if (!verifiedToken.sub) {
+      return next(new Error("Invalid user identity."));
+    }
+
+    socket.data.userId = verifiedToken.sub;
+
+    next();
+  } catch (error) {
+    console.error("Socket authentication failed:", error.message);
+    next(new Error("Authentication failed. Please sign in again."));
+  }
+});
 
 io.on("connection", (socket) => {
   console.log("Socket connected:", socket.id);
+  console.log("Authenticated Clerk user:", socket.data.userId);
   socket.on(
     "test-message",
     async (message, contactId, clientMessageId, acknowledge) => {
@@ -64,20 +89,26 @@ io.on("connection", (socket) => {
 
         const conversationId = `demo-contact-${Number(contactId)}`;
 
-        let savedMessage = await Message.findOne({ clientMessageId });
-
+let savedMessage = await Message.findOne({
+  clientMessageId,
+  senderId: socket.data.userId,
+});
         if (!savedMessage) {
           try {
             savedMessage = await Message.create({
-              senderId: "test-sender",
-              receiverId: conversationId,
-              text: message.trim(),
-              clientMessageId,
-            });
+  senderId: socket.data.userId,
+  receiverId: conversationId,
+  text: message.trim(),
+  clientMessageId,
+});
           } catch (error) {
             if (error.code === 11000) {
-              savedMessage = await Message.findOne({ clientMessageId });
-              if (!savedMessage) throw error;
+              savedMessage = await Message.findOne({
+  clientMessageId,
+  senderId: socket.data.userId,
+});
+
+if (!savedMessage) throw error;
             } else {
               throw error;
             }
@@ -113,9 +144,9 @@ socket.on("get-test-messages", async ({ contactId } = {}, acknowledge) => {
         : [`demo-contact-${id}`];
 
     const history = await Message.find({
-      senderId: "test-sender",
-      receiverId: { $in: receiverIds },
-    })
+  senderId: { $in: [socket.data.userId, "test-sender"] },
+  receiverId: { $in: receiverIds },
+})
       .sort({ createdAt: -1, _id: -1 })
       .limit(50);
 
@@ -171,8 +202,8 @@ socket.on(
           : [`demo-contact-${id}`];
 
       const olderMessages = await Message.find({
-        senderId: "test-sender",
-        receiverId: { $in: receiverIds },
+  senderId: { $in: [socket.data.userId, "test-sender"] },
+  receiverId: { $in: receiverIds },
         $or: [
           { createdAt: { $lt: cursorDate } },
           {
