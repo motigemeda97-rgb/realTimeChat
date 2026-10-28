@@ -1,6 +1,5 @@
 
 import mongoose from "mongoose";
-
 const messageSchema = new mongoose.Schema(
   {
     senderId: {
@@ -18,9 +17,24 @@ const messageSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
+
+    clientMessageId: {
+      type: String,
+      default: null,
+    },
   },
   {
     timestamps: true,
+  }
+);
+
+messageSchema.index(
+  { clientMessageId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      clientMessageId: { $type: "string" },
+    },
   }
 );
 
