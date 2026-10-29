@@ -19,6 +19,7 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const FRONTEND_URLS = [
   "https://motigchat.netlify.app",
+  "https://deploy-preview-1--motigchat.netlify.app",
   "http://localhost:5173",
 ];
 app.use(express.json());
