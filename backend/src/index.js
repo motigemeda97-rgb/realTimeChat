@@ -9,6 +9,9 @@ import cors from "cors";
 import Message from "./models/Message.js";
 import mongoose from "mongoose";
 
+import { saveMessage } from "./services/saveMessage.js";
+
+
 dotenv.config();
 
 const app = express();
@@ -67,65 +70,44 @@ io.use(async (socket, next) => {
 io.on("connection", (socket) => {
   console.log("Socket connected:", socket.id);
   console.log("Authenticated Clerk user:", socket.data.userId);
-  socket.on(
-    "test-message",
-    async (message, contactId, clientMessageId, acknowledge) => {
-      try {
-        const validContactIds = [1, 2, 3];
+socket.on(
+  "test-message",
+  async (message, contactId, clientMessageId, acknowledge) => {
+    try {
+      const savedMessage = await saveMessage({
+        Message,
+        senderId: socket.data.userId,
+        contactId,
+        message,
+        clientMessageId,
+      });
 
-        if (
-          !validContactIds.includes(Number(contactId)) ||
-          typeof message !== "string" ||
-          !message.trim() ||
-          typeof clientMessageId !== "string" ||
-          !clientMessageId.trim()
-        ) {
-          acknowledge?.({
-            success: false,
-            error: "A valid contact and message are required.",
-          });
-          return;
-        }
+      socket.emit("message-saved", savedMessage);
 
-        const conversationId = `demo-contact-${Number(contactId)}`;
+      acknowledge?.({
+        success: true,
+        message: savedMessage,
+      });
+    } catch (error) {
+      console.error("Error saving message:", error.message);
 
-let savedMessage = await Message.findOne({
-  clientMessageId,
-  senderId: socket.data.userId,
-});
-        if (!savedMessage) {
-          try {
-            savedMessage = await Message.create({
-  senderId: socket.data.userId,
-  receiverId: conversationId,
-  text: message.trim(),
-  clientMessageId,
-});
-          } catch (error) {
-            if (error.code === 11000) {
-              savedMessage = await Message.findOne({
-  clientMessageId,
-  senderId: socket.data.userId,
-});
+      const expectedErrors = [
+        "A valid contact and message are required.",
+        "This message ID was already used for different content.",
+      ];
 
-if (!savedMessage) throw error;
-            } else {
-              throw error;
-            }
-          }
-        }
+      const safeMessage = expectedErrors.includes(error.message)
+        ? error.message
+        : "The message could not be saved. Please try again.";
 
-        socket.emit("message-saved", savedMessage);
-        acknowledge?.({ success: true, message: savedMessage });
-      } catch (error) {
-        console.error("Error saving message:", error.message);
-        acknowledge?.({
-          success: false,
-          error: "The message could not be saved. Please try again.",
-        });
-      }
+      acknowledge?.({
+        success: false,
+        error: safeMessage,
+      });
     }
-  );
+  }
+);
+
 socket.on("get-test-messages", async ({ contactId } = {}, acknowledge) => {
   try {
     const id = Number(contactId);
