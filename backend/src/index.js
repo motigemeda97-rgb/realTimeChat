@@ -4,11 +4,11 @@ import http from "http";
 import dotenv from "dotenv";
 import { Server } from "socket.io";
 import { connectDB } from "./lib/db.js";
-import { clerkMiddleware } from "@clerk/express";
+import { clerkMiddleware, getAuth } from "@clerk/express";
 import cors from "cors";
 import Message from "./models/Message.js";
 import mongoose from "mongoose";
-
+import { clerkClient } from "@clerk/express";
 import { saveMessage } from "./services/saveMessage.js";
 
 
@@ -17,28 +17,100 @@ dotenv.config();
 const app = express();
 
 const PORT = process.env.PORT || 3000;
-const FRONTEND_URL = process.env.FRONTEND_URL;
-
+const FRONTEND_URLS = [
+  "https://motigchat.netlify.app",
+  "http://localhost:5173",
+];
 app.use(express.json());
 
 app.use(
   cors({
-    origin: FRONTEND_URL,
+    origin: FRONTEND_URLS,
     credentials: true,
   })
 );
 
 app.use(clerkMiddleware());
+app.get("/api/auth-check", (req, res) => {
+  return res.json({
+    hasAuth: Boolean(req.auth),
+    hasUserId: Boolean(req.auth?.userId),
+  });
+});
 
 app.get("/health", (req, res) => {
   res.status(200).json({ status: "ok" });
 });
+app.get("/api/users", async (req, res) => {
+  try {
+const { userId: currentUserId } = getAuth(req);
+    if (!currentUserId) {
+      return res.status(401).json({
+        error: "You must sign in to view users.",
+      });
+    }
+
+    const result = await clerkClient.users.getUserList({
+      limit: 100,
+      orderBy: "+created_at",
+    });
+
+    const users = result.data
+      .filter((user) => user.id !== currentUserId)
+      .map((user) => {
+        const name = [
+          user.firstName,
+          user.lastName,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .trim();
+
+        return {
+          id: user.id,
+          name: name || user.username || "Chat user",
+          imageUrl: user.imageUrl,
+        };
+      });
+
+    return res.status(200).json({ users });
+  } catch (error) {
+    console.error("Could not load users:", error.message);
+
+    return res.status(500).json({
+      error: "Could not load users. Please try again.",
+    });
+  }
+});
+
+
+async function isValidChatRecipient(recipientId, currentUserId) {
+  if (
+    typeof recipientId !== "string" ||
+    !recipientId.trim() ||
+    recipientId !== recipientId.trim() ||
+    recipientId === currentUserId
+  ) {
+    return false;
+  }
+
+  try {
+    const user = await clerkClient.users.getUser(recipientId);
+    return Boolean(user?.id === recipientId);
+  } catch (error) {
+    if (error.status === 404) {
+      return false;
+    }
+
+    throw error;
+  }
+}
 
 const server = http.createServer(app);
 
 const io = new Server(server, {
   cors: {
-    origin: FRONTEND_URL,
+    origin: FRONTEND_URLS,
     credentials: true,
   },
 });
@@ -70,20 +142,43 @@ io.use(async (socket, next) => {
 io.on("connection", (socket) => {
   console.log("Socket connected:", socket.id);
   console.log("Authenticated Clerk user:", socket.data.userId);
+    socket.join(`user:${socket.data.userId}`);
+
 socket.on(
   "test-message",
   async (message, contactId, clientMessageId, acknowledge) => {
     try {
+      const isRealUser = typeof contactId === "string";
+
+      if (isRealUser) {
+        const validRecipient = await isValidChatRecipient(
+          contactId,
+          socket.data.userId
+        );
+
+        if (!validRecipient) {
+          acknowledge?.({
+            success: false,
+            error: "This chat user is invalid or unavailable.",
+          });
+          return;
+        }
+      }
+
       const savedMessage = await saveMessage({
         Message,
         senderId: socket.data.userId,
         contactId,
         message,
         clientMessageId,
+        isRealUser,
       });
 
-      socket.emit("message-saved", savedMessage);
+socket.emit("message-saved", savedMessage);
 
+if (isRealUser) {
+  io.to(`user:${contactId}`).emit("message-saved", savedMessage);
+}
       acknowledge?.({
         success: true,
         message: savedMessage,
@@ -108,34 +203,72 @@ socket.on(
   }
 );
 
+
+
 socket.on("get-test-messages", async ({ contactId } = {}, acknowledge) => {
   try {
-    const id = Number(contactId);
+    const isRealUser = typeof contactId === "string";
+    let historyQuery;
+    let responseContactId = contactId;
 
-    if (![1, 2, 3].includes(id)) {
-      acknowledge?.({
-        success: false,
-        error: "A valid contact is required.",
-      });
-      return;
+    if (isRealUser) {
+      const validRecipient = await isValidChatRecipient(
+        contactId,
+        socket.data.userId
+      );
+
+      if (!validRecipient) {
+        acknowledge?.({
+          success: false,
+          error: "This chat user is invalid or unavailable.",
+        });
+        return;
+      }
+
+      historyQuery = {
+        $or: [
+          {
+            senderId: socket.data.userId,
+            receiverId: contactId,
+          },
+          {
+            senderId: contactId,
+            receiverId: socket.data.userId,
+          },
+        ],
+      };
+    } else {
+      const id = Number(contactId);
+
+      if (![1, 2, 3].includes(id)) {
+        acknowledge?.({
+          success: false,
+          error: "A valid contact is required.",
+        });
+        return;
+      }
+
+      responseContactId = id;
+
+      const receiverIds =
+        id === 1
+          ? ["demo-contact-1", "test-receiver"]
+          : [`demo-contact-${id}`];
+
+      historyQuery = {
+        senderId: { $in: [socket.data.userId, "test-sender"] },
+        receiverId: { $in: receiverIds },
+      };
     }
 
-    const receiverIds =
-      id === 1
-        ? ["demo-contact-1", "test-receiver"]
-        : [`demo-contact-${id}`];
-
-    const history = await Message.find({
-  senderId: { $in: [socket.data.userId, "test-sender"] },
-  receiverId: { $in: receiverIds },
-})
+    const history = await Message.find(historyQuery)
       .sort({ createdAt: -1, _id: -1 })
       .limit(50);
 
     history.reverse();
 
     socket.emit("test-history", {
-      contactId: id,
+      contactId: responseContactId,
       messages: history,
     });
 
@@ -149,18 +282,64 @@ socket.on("get-test-messages", async ({ contactId } = {}, acknowledge) => {
     });
   }
 });
+
+
 socket.on(
   "get-older-messages",
   async ({ contactId, oldestCreatedAt, oldestId } = {}) => {
     try {
-      const id = Number(contactId);
+      const isRealUser = typeof contactId === "string";
+      let historyQuery;
+      let responseContactId = contactId;
 
-      if (![1, 2, 3].includes(id)) {
-        socket.emit("older-messages-error", {
-          contactId: id,
-          error: "A valid contact is required.",
-        });
-        return;
+      if (isRealUser) {
+        const validRecipient = await isValidChatRecipient(
+          contactId,
+          socket.data.userId
+        );
+
+        if (!validRecipient) {
+          socket.emit("older-messages-error", {
+            contactId,
+            error: "This chat user is invalid or unavailable.",
+          });
+          return;
+        }
+
+        historyQuery = {
+          $or: [
+            {
+              senderId: socket.data.userId,
+              receiverId: contactId,
+            },
+            {
+              senderId: contactId,
+              receiverId: socket.data.userId,
+            },
+          ],
+        };
+      } else {
+        const id = Number(contactId);
+
+        if (![1, 2, 3].includes(id)) {
+          socket.emit("older-messages-error", {
+            contactId: id,
+            error: "A valid contact is required.",
+          });
+          return;
+        }
+
+        responseContactId = id;
+
+        const receiverIds =
+          id === 1
+            ? ["demo-contact-1", "test-receiver"]
+            : [`demo-contact-${id}`];
+
+        historyQuery = {
+          senderId: { $in: [socket.data.userId, "test-sender"] },
+          receiverId: { $in: receiverIds },
+        };
       }
 
       const cursorDate = new Date(oldestCreatedAt);
@@ -171,29 +350,25 @@ socket.on(
         !mongoose.isValidObjectId(oldestId)
       ) {
         socket.emit("older-messages-error", {
-          contactId: id,
+          contactId: responseContactId,
           error: "Invalid message pagination cursor.",
         });
         return;
       }
 
-      // Include the old test history only in Abel's conversation.
-      const receiverIds =
-        id === 1
-          ? ["demo-contact-1", "test-receiver"]
-          : [`demo-contact-${id}`];
+      historyQuery.$and = [
+        {
+          $or: [
+            { createdAt: { $lt: cursorDate } },
+            {
+              createdAt: cursorDate,
+              _id: { $lt: new mongoose.Types.ObjectId(oldestId) },
+            },
+          ],
+        },
+      ];
 
-      const olderMessages = await Message.find({
-  senderId: { $in: [socket.data.userId, "test-sender"] },
-  receiverId: { $in: receiverIds },
-        $or: [
-          { createdAt: { $lt: cursorDate } },
-          {
-            createdAt: cursorDate,
-            _id: { $lt: new mongoose.Types.ObjectId(oldestId) },
-          },
-        ],
-      })
+      const olderMessages = await Message.find(historyQuery)
         .sort({ createdAt: -1, _id: -1 })
         .limit(51);
 
@@ -201,7 +376,7 @@ socket.on(
       const messages = olderMessages.slice(0, 50).reverse();
 
       socket.emit("older-messages-loaded", {
-        contactId: id,
+        contactId: responseContactId,
         messages,
         hasMore,
       });
@@ -209,13 +384,15 @@ socket.on(
       console.error("Error loading older messages:", error.message);
 
       socket.emit("older-messages-error", {
-        contactId: Number(contactId),
+        contactId:
+          typeof contactId === "string"
+            ? contactId
+            : Number(contactId),
         error: "Could not load older messages. Please try again.",
       });
     }
   }
 );
-
 
   // Log when a client disconnects.
   socket.on("disconnect", () => {

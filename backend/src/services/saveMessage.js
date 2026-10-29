@@ -1,14 +1,24 @@
+
 export async function saveMessage({
   Message,
   senderId,
   contactId,
   message,
   clientMessageId,
+  isRealUser = false,
 }) {
-  const validContactIds = [1, 2, 3];
+  const isValidContact =
+    isRealUser
+      ? typeof contactId === "string" &&
+        contactId.trim().length > 0 &&
+        contactId === contactId.trim() &&
+        contactId !== senderId
+      : [1, 2, 3].includes(Number(contactId));
 
   if (
-    !validContactIds.includes(Number(contactId)) ||
+    !isValidContact ||
+    typeof senderId !== "string" ||
+    !senderId.trim() ||
     typeof message !== "string" ||
     !message.trim() ||
     typeof clientMessageId !== "string" ||
@@ -17,7 +27,10 @@ export async function saveMessage({
     throw new Error("A valid contact and message are required.");
   }
 
-  const conversationId = `demo-contact-${Number(contactId)}`;
+  const receiverId = isRealUser
+    ? contactId
+    : `demo-contact-${Number(contactId)}`;
+
   const text = message.trim();
 
   let savedMessage = await Message.findOne({
@@ -27,7 +40,7 @@ export async function saveMessage({
 
   if (savedMessage) {
     const sameMessage =
-      savedMessage.receiverId === conversationId &&
+      savedMessage.receiverId === receiverId &&
       savedMessage.text === text;
 
     if (!sameMessage) {
@@ -42,7 +55,7 @@ export async function saveMessage({
   try {
     return await Message.create({
       senderId,
-      receiverId: conversationId,
+      receiverId,
       text,
       clientMessageId,
     });
@@ -61,7 +74,7 @@ export async function saveMessage({
     }
 
     const sameMessage =
-      savedMessage.receiverId === conversationId &&
+      savedMessage.receiverId === receiverId &&
       savedMessage.text === text;
 
     if (!sameMessage) {
