@@ -1,3 +1,4 @@
+
 import "./App.css";
 import { useState, useEffect, useRef } from "react";
 import { socket } from "./socket";
@@ -50,21 +51,29 @@ function formatMessageTime(dateString) {
   });
 }
 
-const contacts = [
-  { id: 1, name: "Abel", initials: "AB", status: "Online" },
-  { id: 2, name: "Hana", initials: "HA", status: "Away" },
-  { id: 3, name: "Samuel", initials: "SA", status: "Offline" },
-];
+function getInitials(name) {
+  return (name || "Chat User")
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0].toUpperCase())
+    .join("");
+}
 
 function App() {
   const { user, isLoaded } = useUser();
-const {
-  getToken,
-  isLoaded: authLoaded,
-  isSignedIn,
-} = useAuth();
+  const {
+    getToken,
+    isLoaded: authLoaded,
+    isSignedIn,
+  } = useAuth();
+
   const [search, setSearch] = useState("");
   const [selectedContact, setSelectedContact] = useState(null);
+  const [realUsers, setRealUsers] = useState([]);
+  const [isLoadingUsers, setIsLoadingUsers] = useState(false);
+  const [usersError, setUsersError] = useState("");
+
   const [messages, setMessages] = useState([]);
   const [isLoadingOlderMessages, setIsLoadingOlderMessages] =
     useState(false);
@@ -72,12 +81,84 @@ const {
   const [newMessage, setNewMessage] = useState("");
   const [isLoadingMessages, setIsLoadingMessages] = useState(false);
   const [connectionError, setConnectionError] = useState("");
-  const [connectionStatus, setConnectionStatus] = useState("disconnected");
+  const [connectionStatus, setConnectionStatus] =
+    useState("disconnected");
   const [sendStatus, setSendStatus] = useState("idle");
   const [pendingMessage, setPendingMessage] = useState(null);
 
   const selectedContactRef = useRef(selectedContact);
   selectedContactRef.current = selectedContact;
+
+  const contacts = realUsers.map((realUser) => ({
+    id: realUser.id,
+    name: realUser.name || "Chat User",
+    initials: getInitials(realUser.name),
+    imageUrl: realUser.imageUrl,
+    isRealUser: true,
+  }));
+
+  useEffect(() => {
+    if (!authLoaded || !isLoaded || !isSignedIn) {
+      setRealUsers([]);
+      setUsersError("");
+      setIsLoadingUsers(false);
+      return;
+    }
+
+    let cancelled = false;
+
+    async function fetchUsers() {
+      setIsLoadingUsers(true);
+      setUsersError("");
+
+      try {
+        const token = await getToken();
+
+        if (!token) {
+          throw new Error(
+            "Your session token is unavailable. Please sign in again."
+          );
+        }
+
+        const response = await fetch(
+          `${import.meta.env.VITE_API_URL}/api/users`,
+          {
+            headers: {
+              Authorization: `Bearer ${token}`,
+            },
+          }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(data.error || "Could not load users.");
+        }
+
+        if (!cancelled) {
+          setRealUsers(
+            Array.isArray(data.users) ? data.users : []
+          );
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setUsersError(
+            error.message || "Could not load users. Please try again."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingUsers(false);
+        }
+      }
+    }
+
+    fetchUsers();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authLoaded, isLoaded, isSignedIn, getToken]);
 
   const requestHistory = (contactId) => {
     socket.timeout(8000).emit(
@@ -124,9 +205,10 @@ const {
   };
 
   useEffect(() => {
-        if (!authLoaded || !isSignedIn) {
+    if (!authLoaded || !isSignedIn) {
       return;
     }
+
     const handleTestReply = (message) => {
       console.log("Reply from server:", message);
     };
@@ -138,11 +220,21 @@ const {
         return;
       }
 
-      // Ignore messages belonging to another conversation.
-      if (
-        savedMessage.receiverId !==
-        `demo-contact-${currentContact.id}`
-      ) {
+      const belongsToConversation = currentContact.isRealUser
+        ? (
+            (
+              savedMessage.senderId === user?.id &&
+              savedMessage.receiverId === currentContact.id
+            ) ||
+            (
+              savedMessage.senderId === currentContact.id &&
+              savedMessage.receiverId === user?.id
+            )
+          )
+        : savedMessage.receiverId ===
+          `demo-contact-${currentContact.id}`;
+
+      if (!belongsToConversation) {
         return;
       }
 
@@ -160,42 +252,47 @@ const {
     };
 
     const handleConnect = () => {
-  setConnectionStatus("connected");
-  console.log("Connected to chat server:", socket.id);
-  setConnectionError("");
+      setConnectionStatus("connected");
+      console.log("Connected to chat server:", socket.id);
+      setConnectionError("");
 
-  const contact = selectedContactRef.current;
+      const contact = selectedContactRef.current;
 
-  if (contact) {
-    setIsLoadingMessages(true);
-    requestHistory(contact.id);
-  }
-};
+      if (contact) {
+        setIsLoadingMessages(true);
+        requestHistory(contact.id);
+      }
+    };
+
     const handleConnectError = (error) => {
-  setConnectionStatus("disconnected");
-  console.error("Socket connection failed:", error.message);
-  setConnectionError(
-    "Unable to connect to the chat server. Please try again."
-  );
-  setIsLoadingMessages(false);
-};
+      setConnectionStatus("disconnected");
+      console.error("Socket connection failed:", error.message);
 
-const handleDisconnect = (reason) => {
-  setConnectionStatus("disconnected");
-  console.warn("Disconnected from chat server:", reason);
-};
+      setConnectionError(
+        "Unable to connect to the chat server. Please try again."
+      );
 
-const handleReconnectAttempt = () => {
-  setConnectionStatus("connecting");
-};
+      setIsLoadingMessages(false);
+    };
+
+    const handleDisconnect = (reason) => {
+      setConnectionStatus("disconnected");
+      console.warn("Disconnected from chat server:", reason);
+    };
+
+    const handleReconnectAttempt = () => {
+      setConnectionStatus("connecting");
+    };
 
     const handleTestError = (errorMessage) => {
       console.error("Server error:", errorMessage);
+
       setConnectionError(
         typeof errorMessage === "string"
           ? errorMessage
           : errorMessage?.error || "A server error occurred."
       );
+
       setIsLoadingMessages(false);
       setIsLoadingOlderMessages(false);
     };
@@ -278,6 +375,7 @@ const handleReconnectAttempt = () => {
 
     setConnectionStatus("connecting");
     socket.connect();
+
     return () => {
       socket.off("test-reply", handleTestReply);
       socket.off("message-saved", handleMessageSaved);
@@ -297,7 +395,8 @@ const handleReconnectAttempt = () => {
       );
       socket.disconnect();
     };
-  }, [authLoaded, isSignedIn, getToken]);
+  }, [authLoaded, isSignedIn, getToken, user?.id]);
+
   useEffect(() => {
     if (!selectedContact) {
       setMessages([]);
@@ -404,6 +503,7 @@ const handleReconnectAttempt = () => {
             <div className="brand-mark">C</div>
             <p className="eyebrow">YOUR SPACE TO CONNECT</p>
             <h1>Conversations that bring us closer.</h1>
+
             <p className="auth-description">
               Sign in to enter your messaging workspace, or create an
               account to get started.
@@ -429,14 +529,18 @@ const handleReconnectAttempt = () => {
           <aside className="sidebar">
             <header className="sidebar-header">
               <div className="brand-mark">C</div>
+
               <div>
                 <h2>Connect</h2>
-<p>
-  {isLoaded
-    ? user?.fullName || user?.primaryEmailAddress?.emailAddress || "Your conversations"
-    : "Loading account..."}
-</p>
+                <p>
+                  {isLoaded
+                    ? user?.fullName ||
+                      user?.primaryEmailAddress?.emailAddress ||
+                      "Your conversations"
+                    : "Loading account..."}
+                </p>
               </div>
+
               <div className="account-button">
                 <UserButton />
               </div>
@@ -460,56 +564,62 @@ const handleReconnectAttempt = () => {
               />
 
               <div className="contact-list">
-                {filteredContacts.map((contact) => (
-                  <button
-                    className={`contact-item ${
-                      selectedContact?.id === contact.id
-                        ? "selected"
-                        : ""
-                    }`}
-                    key={contact.id}
-                    onClick={() => setSelectedContact(contact)}
-                  >
-                    <span className="avatar">
-                      {contact.initials}
-                    </span>
-
-                    <span className="contact-details">
-                      <span className="contact-name">
-                        {contact.name}
-                      </span>
-                      <span className="contact-status">
-                        {contact.status}
-                      </span>
-                    </span>
-
-                    <span
-                      className={`status-dot ${contact.status.toLowerCase()}`}
-                    />
-                  </button>
-                ))}
-
-                {filteredContacts.length === 0 && (
-                  <p className="empty-search">
-                    No matching contacts.
+                {isLoadingUsers ? (
+                  <p className="contact-status">Loading users...</p>
+                ) : usersError ? (
+                  <p className="contact-status" role="alert">
+                    {usersError}
                   </p>
+                ) : filteredContacts.length === 0 ? (
+                  <p className="contact-status">
+                    {search
+                      ? "No users match your search."
+                      : "No other registered users yet."}
+                  </p>
+                ) : (
+                  filteredContacts.map((contact) => (
+                    <button
+                      className={`contact-item ${
+                        selectedContact?.id === contact.id
+                          ? "selected"
+                          : ""
+                      }`}
+                      key={contact.id}
+                      onClick={() => setSelectedContact(contact)}
+                    >
+                      <span className="avatar">
+                        {contact.initials}
+                      </span>
+
+                      <span className="contact-details">
+                        <span className="contact-name">
+                          {contact.name}
+                        </span>
+
+                        <span className="contact-status">
+                          Registered user
+                        </span>
+                      </span>
+                    </button>
+                  ))
                 )}
               </div>
             </div>
 
             <footer className="sidebar-footer">
-  <span
-    className={`connection-indicator ${connectionStatus}`}
-    aria-hidden="true"
-  />
-  <span role="status" aria-live="polite">
-    {connectionStatus === "connected"
-      ? "Connected"
-      : connectionStatus === "connecting"
-        ? "Connecting..."
-        : "Disconnected"}
-  </span>
-</footer>
+              <span
+                className={`connection-indicator ${connectionStatus}`}
+                aria-hidden="true"
+              />
+
+              <span role="status" aria-live="polite">
+                {connectionStatus === "connected"
+                  ? "Connected"
+                  : connectionStatus === "connecting"
+                    ? "Connecting..."
+                    : "Disconnected"}
+              </span>
+            </footer>
           </aside>
 
           <section className="conversation-panel">
@@ -520,7 +630,9 @@ const handleReconnectAttempt = () => {
                 </span>
 
                 <h2>{selectedContact.name}</h2>
-                <p>Your conversation with {selectedContact.name}</p>
+                <p>
+                  Your conversation with {selectedContact.name}
+                </p>
 
                 <div className="message-history">
                   {connectionError && (
@@ -618,10 +730,12 @@ const handleReconnectAttempt = () => {
                 <div className="welcome-icon">✦</div>
                 <p className="eyebrow">WELCOME TO CONNECT</p>
                 <h1>Your conversations, all in one place.</h1>
+
                 <p>
                   Choose a person from the sidebar to explore your
                   messaging workspace.
                 </p>
+
                 <span className="preview-label">
                   INTERFACE PREVIEW
                 </span>
