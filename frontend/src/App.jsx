@@ -782,17 +782,50 @@ function App() {
                       {messages.map((message) => {
                         const isOwnMessage = message.senderId === user?.id;
 
+                        const avatarUrl = isOwnMessage
+                          ? user?.imageUrl
+                          : selectedContact?.imageUrl;
+
+                        const avatarName = isOwnMessage
+                          ? user?.fullName || user?.firstName || "You"
+                          : selectedContact?.name || "Contact";
+
                         return (
                           <div
-                            className={`message-item ${
-                              isOwnMessage ? "own-message" : "received-message"
+                            className={`message-row ${
+                              isOwnMessage
+                                ? "own-message-row"
+                                : "received-message-row"
                             }`}
                             key={message._id}
                           >
-                            <p>{message.text}</p>
-                            <small>
-                              {formatMessageTime(message.createdAt)}
-                            </small>
+                            <span
+                              className="message-avatar"
+                              aria-label={`${avatarName}'s profile`}
+                            >
+                              {avatarUrl ? (
+                                <img
+                                  src={avatarUrl}
+                                  alt=""
+                                  className="avatar-image"
+                                />
+                              ) : (
+                                getInitials(avatarName)
+                              )}
+                            </span>
+
+                            <div
+                              className={`message-item ${
+                                isOwnMessage
+                                  ? "own-message"
+                                  : "received-message"
+                              }`}
+                            >
+                              <p>{message.text}</p>
+                              <small>
+                                {formatMessageTime(message.createdAt)}
+                              </small>
+                            </div>
                           </div>
                         );
                       })}
