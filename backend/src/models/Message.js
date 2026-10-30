@@ -1,5 +1,6 @@
 
 import mongoose from "mongoose";
+
 const messageSchema = new mongoose.Schema(
   {
     senderId: {
@@ -21,6 +22,12 @@ const messageSchema = new mongoose.Schema(
     clientMessageId: {
       type: String,
       default: null,
+    },
+
+    // Tracks whether the recipient has read this message
+    isRead: {
+      type: Boolean,
+      default: false,
     },
   },
   {

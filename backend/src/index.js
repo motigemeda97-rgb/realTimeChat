@@ -140,15 +140,186 @@ io.use(async (socket, next) => {
   }
 });
 
+
+
+const MESSAGE_RATE_LIMIT = 10;
+const MESSAGE_RATE_WINDOW_MS = 10_000;
+
+// Stores message timestamps for each authenticated user.
+const messageRateLimits = new Map();
+
+function isMessageRateLimited(userId) {
+  const now = Date.now();
+
+  const timestamps = messageRateLimits.get(userId) || [];
+
+  // Keep only messages sent within the last 10 seconds.
+  const recentTimestamps = timestamps.filter(
+    (timestamp) => now - timestamp < MESSAGE_RATE_WINDOW_MS
+  );
+
+  // Reject if the user has already sent 10 messages.
+  if (recentTimestamps.length >= MESSAGE_RATE_LIMIT) {
+    messageRateLimits.set(userId, recentTimestamps);
+    return true;
+  }
+
+  // Record this message attempt.
+  recentTimestamps.push(now);
+
+  messageRateLimits.set(userId, recentTimestamps);
+
+  return false;
+}
+
+// Periodically remove expired user entries.
+const rateLimitCleanup = setInterval(() => {
+  const now = Date.now();
+
+  for (const [userId, timestamps] of messageRateLimits) {
+    const recentTimestamps = timestamps.filter(
+      (timestamp) => now - timestamp < MESSAGE_RATE_WINDOW_MS
+    );
+
+    if (recentTimestamps.length === 0) {
+      messageRateLimits.delete(userId);
+    } else {
+      messageRateLimits.set(userId, recentTimestamps);
+    }
+  }
+}, 60_000);
+
+rateLimitCleanup.unref?.();
+
+
+async function getUnreadCounts(userId) {
+  const unreadMessages = await Message.aggregate([
+    {
+      $match: {
+        receiverId: userId,
+        isRead: { $ne: true },
+      },
+    },
+    {
+      $group: {
+        _id: "$senderId",
+        count: { $sum: 1 },
+      },
+    },
+  ]);
+
+  const counts = Object.fromEntries(
+    unreadMessages.map(({ _id, count }) => [_id, count])
+  );
+
+  io.to(`user:${userId}`).emit("unread-counts-updated", counts);
+
+  return counts;
+}
+
+
 io.on("connection", (socket) => {
   console.log("Socket connected:", socket.id);
   console.log("Authenticated Clerk user:", socket.data.userId);
     socket.join(`user:${socket.data.userId}`);
+socket.on("set-active-conversation", async ({ contactId } = {}) => {
+  try {
+    if (contactId === null || contactId === undefined) {
+      socket.data.activeConversationId = null;
+      return;
+    }
+
+    const validRecipient = await isValidChatRecipient(
+      contactId,
+      socket.data.userId
+    );
+
+    if (!validRecipient) {
+      socket.data.activeConversationId = null;
+      return;
+    }
+
+    socket.data.activeConversationId = contactId;
+  } catch (error) {
+    console.error("Error setting active conversation:", error.message);
+    socket.data.activeConversationId = null;
+  }
+});
+socket.on("get-unread-counts", async (acknowledge) => {
+  try {
+    const counts = await getUnreadCounts(socket.data.userId);
+
+    acknowledge?.({
+      success: true,
+      counts,
+    });
+  } catch (error) {
+    console.error("Error loading unread counts:", error.message);
+
+    acknowledge?.({
+      success: false,
+      error: "Could not load unread notifications.",
+    });
+  }
+});
+
+socket.on("mark-messages-read", async ({ contactId } = {}, acknowledge) => {
+  try {
+    const validRecipient = await isValidChatRecipient(
+      contactId,
+      socket.data.userId
+    );
+
+    if (!validRecipient) {
+      acknowledge?.({
+        success: false,
+        error: "This chat user is invalid or unavailable.",
+      });
+      return;
+    }
+
+    const result = await Message.updateMany(
+      {
+        senderId: contactId,
+        receiverId: socket.data.userId,
+        isRead: { $ne: true },
+      },
+      {
+        $set: { isRead: true },
+      }
+    );
+
+    const counts = await getUnreadCounts(socket.data.userId);
+
+    acknowledge?.({
+      success: true,
+      markedAsRead: result.modifiedCount,
+      counts,
+    });
+  } catch (error) {
+    console.error("Error marking messages as read:", error.message);
+
+    acknowledge?.({
+      success: false,
+      error: "Could not mark messages as read.",
+    });
+  }
+});
+
 
 socket.on(
   "test-message",
   async (message, contactId, clientMessageId, acknowledge) => {
+        if (isMessageRateLimited(socket.data.userId)) {
+      acknowledge?.({
+        success: false,
+        error: "Too many messages. Please wait a few seconds and try again.",
+      });
+
+      return;
+    }
     try {
+
       const isRealUser = typeof contactId === "string";
 
       if (isRealUser) {
@@ -178,7 +349,32 @@ socket.on(
 socket.emit("message-saved", savedMessage);
 
 if (isRealUser) {
+  const recipientSockets = await io
+    .in(`user:${contactId}`)
+    .fetchSockets();
+
+  const recipientIsViewing = recipientSockets.some(
+    (recipientSocket) =>
+      recipientSocket.data.activeConversationId === socket.data.userId
+  );
+
+  if (recipientIsViewing) {
+    await Message.updateOne(
+      {
+        _id: savedMessage._id,
+        receiverId: contactId,
+      },
+      {
+        $set: { isRead: true },
+      }
+    );
+
+    savedMessage.isRead = true;
+  }
+
   io.to(`user:${contactId}`).emit("message-saved", savedMessage);
+
+  await getUnreadCounts(contactId);
 }
       acknowledge?.({
         success: true,
