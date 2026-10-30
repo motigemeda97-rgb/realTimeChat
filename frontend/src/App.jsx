@@ -1,6 +1,5 @@
-
 import "./App.css";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useLayoutEffect } from "react";
 import { socket } from "./socket";
 import {
   Show,
@@ -20,7 +19,7 @@ function formatMessageTime(dateString) {
   }
 
   const elapsedSeconds = Math.floor(
-    (now.getTime() - messageDate.getTime()) / 1000
+    (now.getTime() - messageDate.getTime()) / 1000,
   );
 
   if (elapsedSeconds < 0) {
@@ -50,6 +49,11 @@ function formatMessageTime(dateString) {
     minute: "2-digit",
   });
 }
+function scrollToBottom(container) {
+  if (!container) return;
+
+  container.scrollTop = container.scrollHeight;
+}
 
 function getInitials(name) {
   return (name || "Chat User")
@@ -62,32 +66,54 @@ function getInitials(name) {
 
 function App() {
   const { user, isLoaded } = useUser();
-  const {
-    getToken,
-    isLoaded: authLoaded,
-    isSignedIn,
-  } = useAuth();
+  const { getToken, isLoaded: authLoaded, isSignedIn } = useAuth();
 
   const [search, setSearch] = useState("");
   const [selectedContact, setSelectedContact] = useState(null);
+  const [unreadCounts, setUnreadCounts] = useState({});
   const [realUsers, setRealUsers] = useState([]);
   const [isLoadingUsers, setIsLoadingUsers] = useState(false);
   const [usersError, setUsersError] = useState("");
 
   const [messages, setMessages] = useState([]);
-  const [isLoadingOlderMessages, setIsLoadingOlderMessages] =
-    useState(false);
+  const [isLoadingOlderMessages, setIsLoadingOlderMessages] = useState(false);
   const [hasOlderMessages, setHasOlderMessages] = useState(true);
   const [newMessage, setNewMessage] = useState("");
   const [isLoadingMessages, setIsLoadingMessages] = useState(false);
   const [connectionError, setConnectionError] = useState("");
-  const [connectionStatus, setConnectionStatus] =
-    useState("disconnected");
+  const [connectionStatus, setConnectionStatus] = useState("disconnected");
   const [sendStatus, setSendStatus] = useState("idle");
   const [pendingMessage, setPendingMessage] = useState(null);
 
   const selectedContactRef = useRef(selectedContact);
+  const messageHistoryRef = useRef(null);
+  const pendingScrollRestoreRef = useRef(null);
+  const shouldScrollToBottomRef = useRef(false);
+
   selectedContactRef.current = selectedContact;
+  useLayoutEffect(() => {
+    const container = messageHistoryRef.current;
+
+    if (!container) return;
+
+    const previousPosition = pendingScrollRestoreRef.current;
+
+    if (previousPosition) {
+      const addedHeight =
+        container.scrollHeight - previousPosition.scrollHeight;
+
+      container.scrollTop = previousPosition.scrollTop + addedHeight;
+
+      pendingScrollRestoreRef.current = null;
+      return;
+    }
+
+    // Priority 2: Scroll down after sending your own message.
+    if (shouldScrollToBottomRef.current) {
+      scrollToBottom(container);
+      shouldScrollToBottomRef.current = false;
+    }
+  }, [messages]);
 
   const contacts = realUsers.map((realUser) => ({
     id: realUser.id,
@@ -116,7 +142,7 @@ function App() {
 
         if (!token) {
           throw new Error(
-            "Your session token is unavailable. Please sign in again."
+            "Your session token is unavailable. Please sign in again.",
           );
         }
 
@@ -126,7 +152,7 @@ function App() {
             headers: {
               Authorization: `Bearer ${token}`,
             },
-          }
+          },
         );
 
         const data = await response.json();
@@ -136,14 +162,12 @@ function App() {
         }
 
         if (!cancelled) {
-          setRealUsers(
-            Array.isArray(data.users) ? data.users : []
-          );
+          setRealUsers(Array.isArray(data.users) ? data.users : []);
         }
       } catch (error) {
         if (!cancelled) {
           setUsersError(
-            error.message || "Could not load users. Please try again."
+            error.message || "Could not load users. Please try again.",
           );
         }
       } finally {
@@ -161,10 +185,9 @@ function App() {
   }, [authLoaded, isLoaded, isSignedIn, getToken]);
 
   const requestHistory = (contactId) => {
-    socket.timeout(8000).emit(
-      "get-test-messages",
-      { contactId },
-      (timeoutError, response) => {
+    socket
+      .timeout(8000)
+      .emit("get-test-messages", { contactId }, (timeoutError, response) => {
         if (selectedContactRef.current?.id !== contactId) {
           return;
         }
@@ -172,12 +195,10 @@ function App() {
         if (timeoutError || !response?.success) {
           setIsLoadingMessages(false);
           setConnectionError(
-            response?.error ||
-              "Could not load messages. Please try again."
+            response?.error || "Could not load messages. Please try again.",
           );
         }
-      }
-    );
+      });
   };
 
   const loadOlderMessages = () => {
@@ -189,6 +210,15 @@ function App() {
       messages.length === 0
     ) {
       return;
+    }
+
+    const container = messageHistoryRef.current;
+
+    if (container) {
+      pendingScrollRestoreRef.current = {
+        scrollHeight: container.scrollHeight,
+        scrollTop: container.scrollTop,
+      };
     }
 
     const oldestMessage = messages[0];
@@ -216,34 +246,40 @@ function App() {
     const handleMessageSaved = (savedMessage) => {
       const currentContact = selectedContactRef.current;
 
-      if (!currentContact) {
-        return;
-      }
+      if (!currentContact) return;
 
       const belongsToConversation = currentContact.isRealUser
-        ? (
-            (
-              savedMessage.senderId === user?.id &&
-              savedMessage.receiverId === currentContact.id
-            ) ||
-            (
-              savedMessage.senderId === currentContact.id &&
-              savedMessage.receiverId === user?.id
-            )
-          )
-        : savedMessage.receiverId ===
-          `demo-contact-${currentContact.id}`;
+        ? (savedMessage.senderId === user?.id &&
+            savedMessage.receiverId === currentContact.id) ||
+          (savedMessage.senderId === currentContact.id &&
+            savedMessage.receiverId === user?.id)
+        : savedMessage.receiverId === `demo-contact-${currentContact.id}`;
 
-      if (!belongsToConversation) {
-        return;
+      if (!belongsToConversation) return;
+
+      const alreadyExists = messages.some(
+        (message) => message._id === savedMessage._id,
+      );
+
+      if (alreadyExists) return;
+
+      const container = messageHistoryRef.current;
+
+      const isNearBottom =
+        !container ||
+        container.scrollHeight - container.scrollTop - container.clientHeight <
+          100;
+
+      const isOwnMessage = savedMessage.senderId === user?.id;
+
+      if (isOwnMessage || isNearBottom) {
+        shouldScrollToBottomRef.current = true;
       }
 
       setMessages((previousMessages) => {
-        const alreadyExists = previousMessages.some(
-          (message) => message._id === savedMessage._id
-        );
-
-        if (alreadyExists) {
+        if (
+          previousMessages.some((message) => message._id === savedMessage._id)
+        ) {
           return previousMessages;
         }
 
@@ -255,11 +291,40 @@ function App() {
       setConnectionStatus("connected");
       console.log("Connected to chat server:", socket.id);
       setConnectionError("");
+      socket.emit("get-unread-counts", (response) => {
+        if (response?.success) {
+          setUnreadCounts(response.counts);
+        } else {
+          console.error("Could not load unread counts:", response?.error);
+        }
+      });
 
       const contact = selectedContactRef.current;
 
       if (contact) {
         setIsLoadingMessages(true);
+
+        if (contact.isRealUser) {
+          socket.emit("set-active-conversation", {
+            contactId: contact.id,
+          });
+
+          socket.emit(
+            "mark-messages-read",
+            {
+              contactId: contact.id,
+            },
+            (response) => {
+              if (!response?.success) {
+                console.error(
+                  "Could not mark messages as read:",
+                  response?.error,
+                );
+              }
+            },
+          );
+        }
+
         requestHistory(contact.id);
       }
     };
@@ -269,7 +334,7 @@ function App() {
       console.error("Socket connection failed:", error.message);
 
       setConnectionError(
-        "Unable to connect to the chat server. Please try again."
+        "Unable to connect to the chat server. Please try again.",
       );
 
       setIsLoadingMessages(false);
@@ -290,20 +355,20 @@ function App() {
       setConnectionError(
         typeof errorMessage === "string"
           ? errorMessage
-          : errorMessage?.error || "A server error occurred."
+          : errorMessage?.error || "A server error occurred.",
       );
 
       setIsLoadingMessages(false);
       setIsLoadingOlderMessages(false);
     };
 
-    const handleTestHistory = ({
-      contactId,
-      messages: history,
-    }) => {
+    const handleTestHistory = ({ contactId, messages: history }) => {
       if (selectedContactRef.current?.id !== contactId) {
         return;
       }
+
+      // Initial history should appear at the newest message.
+      shouldScrollToBottomRef.current = true;
 
       setMessages(history);
       setHasOlderMessages(history.length === 50);
@@ -323,11 +388,11 @@ function App() {
 
       setMessages((currentMessages) => {
         const existingIds = new Set(
-          currentMessages.map((message) => message._id)
+          currentMessages.map((message) => message._id),
         );
 
         const uniqueOlderMessages = olderMessages.filter(
-          (message) => !existingIds.has(message._id)
+          (message) => !existingIds.has(message._id),
         );
 
         return [...uniqueOlderMessages, ...currentMessages];
@@ -339,8 +404,7 @@ function App() {
 
     const handleOlderMessagesError = (payload) => {
       const contactId = payload?.contactId;
-      const errorMessage =
-        payload?.error || "Could not load older messages.";
+      const errorMessage = payload?.error || "Could not load older messages.";
 
       if (selectedContactRef.current?.id !== contactId) {
         return;
@@ -361,6 +425,9 @@ function App() {
     socket.on("test-history", handleTestHistory);
     socket.on("older-messages-loaded", handleOlderMessagesLoaded);
     socket.on("older-messages-error", handleOlderMessagesError);
+    socket.on("unread-counts-updated", (counts) => {
+      setUnreadCounts(counts);
+    });
 
     socket.auth = (callback) => {
       getToken()
@@ -385,28 +452,36 @@ function App() {
       socket.io.off("reconnect_attempt", handleReconnectAttempt);
       socket.off("test-error", handleTestError);
       socket.off("test-history", handleTestHistory);
-      socket.off(
-        "older-messages-loaded",
-        handleOlderMessagesLoaded
-      );
-      socket.off(
-        "older-messages-error",
-        handleOlderMessagesError
-      );
+      socket.off("unread-counts-updated");
+      socket.off("older-messages-loaded", handleOlderMessagesLoaded);
+      socket.off("older-messages-error", handleOlderMessagesError);
       socket.disconnect();
     };
   }, [authLoaded, isSignedIn, getToken, user?.id]);
 
   useEffect(() => {
     if (!selectedContact) {
+      pendingScrollRestoreRef.current = null;
+      shouldScrollToBottomRef.current = false;
+
       setMessages([]);
       setIsLoadingMessages(false);
       setIsLoadingOlderMessages(false);
       setHasOlderMessages(true);
+
+      if (socket.connected) {
+        socket.emit("set-active-conversation", {
+          contactId: null,
+        });
+      }
+
       return;
     }
 
     const contactId = selectedContact.id;
+
+    pendingScrollRestoreRef.current = null;
+    shouldScrollToBottomRef.current = false;
 
     setMessages([]);
     setIsLoadingMessages(true);
@@ -417,30 +492,40 @@ function App() {
     setPendingMessage(null);
 
     if (socket.connected) {
+      if (selectedContact.isRealUser) {
+        socket.emit("set-active-conversation", { contactId });
+
+        socket.emit("mark-messages-read", { contactId }, (response) => {
+          if (!response?.success) {
+            console.error("Could not mark messages as read:", response?.error);
+          }
+        });
+      } else {
+        socket.emit("set-active-conversation", {
+          contactId: null,
+        });
+      }
+
       requestHistory(contactId);
     }
   }, [selectedContact]);
 
   const filteredContacts = contacts.filter((contact) =>
-    contact.name.toLowerCase().includes(search.toLowerCase())
+    contact.name.toLowerCase().includes(search.toLowerCase()),
   );
 
   const handleSendMessage = () => {
     const message = newMessage.trim();
     const contactId = selectedContact?.id;
 
-    if (
-      !message ||
-      !contactId ||
-      sendStatus === "sending"
-    ) {
+    if (!message || !contactId || sendStatus === "sending") {
       return;
     }
 
     if (!socket.connected) {
       setSendStatus("failed");
       setConnectionError(
-        "You're disconnected. Reconnect before sending your message."
+        "You're disconnected. Reconnect before sending your message.",
       );
       return;
     }
@@ -461,38 +546,37 @@ function App() {
     setSendStatus("sending");
     setConnectionError("");
 
-    socket.timeout(5000).emit(
-      "test-message",
-      message,
-      contactId,
-      clientMessageId,
-      (timeoutError, response) => {
-        if (selectedContactRef.current?.id !== contactId) {
-          return;
-        }
+    socket
+      .timeout(5000)
+      .emit(
+        "test-message",
+        message,
+        contactId,
+        clientMessageId,
+        (timeoutError, response) => {
+          if (selectedContactRef.current?.id !== contactId) {
+            return;
+          }
 
-        if (timeoutError || !response) {
-          setSendStatus("failed");
-          setConnectionError(
-            "The server did not respond. Please try again."
-          );
-          return;
-        }
+          if (timeoutError || !response) {
+            setSendStatus("failed");
+            setConnectionError("The server did not respond. Please try again.");
+            return;
+          }
 
-        if (response.success) {
-          setNewMessage("");
-          setPendingMessage(null);
-          setConnectionError("");
-          setSendStatus("sent");
-        } else {
-          setSendStatus("failed");
-          setConnectionError(
-            response.error ||
-              "Message could not be sent. Please try again."
-          );
-        }
-      }
-    );
+          if (response.success) {
+            setNewMessage("");
+            setPendingMessage(null);
+            setConnectionError("");
+            setSendStatus("sent");
+          } else {
+            setSendStatus("failed");
+            setConnectionError(
+              response.error || "Message could not be sent. Please try again.",
+            );
+          }
+        },
+      );
   };
 
   return (
@@ -505,8 +589,8 @@ function App() {
             <h1>Conversations that bring us closer.</h1>
 
             <p className="auth-description">
-              Sign in to enter your messaging workspace, or create an
-              account to get started.
+              Sign in to enter your messaging workspace, or create an account to
+              get started.
             </p>
 
             <div className="auth-actions">
@@ -515,9 +599,7 @@ function App() {
               </SignInButton>
 
               <SignUpButton mode="modal">
-                <button className="secondary-button">
-                  Create account
-                </button>
+                <button className="secondary-button">Create account</button>
               </SignUpButton>
             </div>
           </section>
@@ -525,7 +607,8 @@ function App() {
       </Show>
 
       <Show when="signed-in">
-        <main className="chat-app">
+        <main className={`chat-app ${selectedContact ? "chat-open" : ""}`}>
+          {" "}
           <aside className="sidebar">
             <header className="sidebar-header">
               <div className="brand-mark">C</div>
@@ -549,9 +632,7 @@ function App() {
             <div className="sidebar-content">
               <div className="section-heading">
                 <h3>Messages</h3>
-                <span className="contact-count">
-                  {contacts.length}
-                </span>
+                <span className="contact-count">{contacts.length}</span>
               </div>
 
               <input
@@ -580,25 +661,38 @@ function App() {
                   filteredContacts.map((contact) => (
                     <button
                       className={`contact-item ${
-                        selectedContact?.id === contact.id
-                          ? "selected"
-                          : ""
+                        selectedContact?.id === contact.id ? "selected" : ""
                       }`}
                       key={contact.id}
                       onClick={() => setSelectedContact(contact)}
                     >
                       <span className="avatar">
-                        {contact.initials}
+                        {contact.imageUrl ? (
+                          <img
+                            src={contact.imageUrl}
+                            alt={`${contact.name}'s profile`}
+                            className="avatar-image"
+                          />
+                        ) : (
+                          contact.initials
+                        )}
                       </span>
 
                       <span className="contact-details">
-                        <span className="contact-name">
-                          {contact.name}
+                        <span className="contact-name-row">
+                          <span className="contact-name">{contact.name}</span>
+
+                          {contact.isRealUser &&
+                            unreadCounts[contact.id] > 0 && (
+                              <span className="unread-badge">
+                                {unreadCounts[contact.id] > 99
+                                  ? "99+"
+                                  : unreadCounts[contact.id]}
+                              </span>
+                            )}
                         </span>
 
-                        <span className="contact-status">
-                          Registered user
-                        </span>
+                        <span className="contact-status">Registered user</span>
                       </span>
                     </button>
                   ))
@@ -621,32 +715,54 @@ function App() {
               </span>
             </footer>
           </aside>
-
           <section className="conversation-panel">
             {selectedContact ? (
               <div className="conversation-placeholder">
-                <span className="avatar large">
-                  {selectedContact.initials}
-                </span>
+                <header className="conversation-header">
+                  <button
+                    type="button"
+                    className="mobile-back-button"
+                    onClick={() => setSelectedContact(null)}
+                    aria-label="Back to contacts"
+                  >
+                    ←
+                  </button>
+                  <span className="avatar large">
+                    {selectedContact.imageUrl ? (
+                      <img
+                        src={selectedContact.imageUrl}
+                        alt={`${selectedContact.name}'s profile`}
+                        className="avatar-image"
+                      />
+                    ) : (
+                      selectedContact.initials
+                    )}
+                  </span>
 
-                <h2>{selectedContact.name}</h2>
-                <p>
-                  Your conversation with {selectedContact.name}
-                </p>
+                  <div className="conversation-contact-info">
+                    <h2>{selectedContact.name}</h2>
+                    <p>Registered user</p>
+                  </div>
+                </header>
 
-                <div className="message-history">
-                  {connectionError && (
-                    <p role="alert">{connectionError}</p>
-                  )}
-
+                <div
+                  className="message-history"
+                  ref={messageHistoryRef}
+                  onScroll={(event) => {
+                    if (event.currentTarget.scrollTop <= 40) {
+                      loadOlderMessages();
+                    }
+                  }}
+                >
+                  {" "}
+                  {connectionError && <p role="alert">{connectionError}</p>}
                   {isLoadingMessages ? (
                     <p>Loading messages...</p>
                   ) : messages.length === 0 ? (
                     <div className="empty-chat">
                       <h3>No messages yet 👋</h3>
                       <p>
-                        Start the conversation by sending your first
-                        message.
+                        Start the conversation by sending your first message.
                       </p>
                     </div>
                   ) : (
@@ -663,17 +779,23 @@ function App() {
                         </button>
                       )}
 
-                      {messages.map((message) => (
-                        <div
-                          className="message-item"
-                          key={message._id}
-                        >
-                          <p>{message.text}</p>
-                          <small>
-                            {formatMessageTime(message.createdAt)}
-                          </small>
-                        </div>
-                      ))}
+                      {messages.map((message) => {
+                        const isOwnMessage = message.senderId === user?.id;
+
+                        return (
+                          <div
+                            className={`message-item ${
+                              isOwnMessage ? "own-message" : "received-message"
+                            }`}
+                            key={message._id}
+                          >
+                            <p>{message.text}</p>
+                            <small>
+                              {formatMessageTime(message.createdAt)}
+                            </small>
+                          </div>
+                        );
+                      })}
                     </>
                   )}
                 </div>
@@ -682,6 +804,7 @@ function App() {
                   <input
                     className="message-input"
                     type="text"
+                    maxLength={5000}
                     placeholder="Write a message..."
                     aria-label="Write a message"
                     value={newMessage}
@@ -702,10 +825,7 @@ function App() {
                   <button
                     className="send-button"
                     type="button"
-                    disabled={
-                      !newMessage.trim() ||
-                      sendStatus === "sending"
-                    }
+                    disabled={!newMessage.trim() || sendStatus === "sending"}
                     onClick={handleSendMessage}
                   >
                     {sendStatus === "sending"
@@ -730,15 +850,7 @@ function App() {
                 <div className="welcome-icon">✦</div>
                 <p className="eyebrow">WELCOME TO CONNECT</p>
                 <h1>Your conversations, all in one place.</h1>
-
-                <p>
-                  Choose a person from the sidebar to explore your
-                  messaging workspace.
-                </p>
-
-                <span className="preview-label">
-                  INTERFACE PREVIEW
-                </span>
+                <span className="preview-label">INTERFACE PREVIEW</span>
               </div>
             )}
           </section>

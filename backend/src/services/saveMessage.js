@@ -1,4 +1,4 @@
-
+const MAX_MESSAGE_LENGTH = 5000;
 export async function saveMessage({
   Message,
   senderId,
@@ -21,6 +21,7 @@ export async function saveMessage({
     !senderId.trim() ||
     typeof message !== "string" ||
     !message.trim() ||
+    message.trim().length > MAX_MESSAGE_LENGTH ||
     typeof clientMessageId !== "string" ||
     !clientMessageId.trim()
   ) {
