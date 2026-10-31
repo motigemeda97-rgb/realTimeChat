@@ -71,6 +71,7 @@ function App() {
   const [search, setSearch] = useState("");
   const [selectedContact, setSelectedContact] = useState(null);
   const [unreadCounts, setUnreadCounts] = useState({});
+  const [conversationActivity, setConversationActivity] = useState({});
   const [realUsers, setRealUsers] = useState([]);
   const [isLoadingUsers, setIsLoadingUsers] = useState(false);
   const [usersError, setUsersError] = useState("");
@@ -244,6 +245,15 @@ function App() {
     };
 
     const handleMessageSaved = (savedMessage) => {
+      const otherUserId =
+        savedMessage.senderId === user?.id
+          ? savedMessage.receiverId
+          : savedMessage.senderId;
+
+      setConversationActivity((previous) => ({
+        ...previous,
+        [otherUserId]: savedMessage.createdAt,
+      }));
       const currentContact = selectedContactRef.current;
 
       if (!currentContact) return;
@@ -296,6 +306,17 @@ function App() {
           setUnreadCounts(response.counts);
         } else {
           console.error("Could not load unread counts:", response?.error);
+        }
+      });
+
+      socket.emit("get-conversation-activity", (response) => {
+        if (response?.success) {
+          setConversationActivity(response.activity);
+        } else {
+          console.error(
+            "Could not load conversation activity:",
+            response?.error,
+          );
         }
       });
 
@@ -510,9 +531,22 @@ function App() {
     }
   }, [selectedContact]);
 
-  const filteredContacts = contacts.filter((contact) =>
+  const filteredContacts = contacts
+  .filter((contact) =>
     contact.name.toLowerCase().includes(search.toLowerCase()),
-  );
+  )
+  .sort((a, b) => {
+    const unreadA = unreadCounts[a.id] || 0;
+    const unreadB = unreadCounts[b.id] || 0;
+
+    if (unreadA > 0 && unreadB === 0) return -1;
+    if (unreadB > 0 && unreadA === 0) return 1;
+
+    const activityA = Date.parse(conversationActivity[a.id] || "") || 0;
+    const activityB = Date.parse(conversationActivity[b.id] || "") || 0;
+
+    return activityB - activityA;
+  });
 
   const handleSendMessage = () => {
     const message = newMessage.trim();

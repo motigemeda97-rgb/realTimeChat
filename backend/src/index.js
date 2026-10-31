@@ -262,7 +262,57 @@ socket.on("get-unread-counts", async (acknowledge) => {
     });
   }
 });
+socket.on("get-conversation-activity", async (acknowledge) => {
+  try {
+    const activity = await Message.aggregate([
+      {
+        $match: {
+          $or: [
+            { senderId: socket.data.userId },
+            { receiverId: socket.data.userId },
+          ],
+        },
+      },
+      {
+        $project: {
+          contactId: {
+            $cond: [
+              { $eq: ["$senderId", socket.data.userId] },
+              "$receiverId",
+              "$senderId",
+            ],
+          },
+          createdAt: 1,
+        },
+      },
+      {
+        $group: {
+          _id: "$contactId",
+          lastMessageAt: { $max: "$createdAt" },
+        },
+      },
+    ]);
 
+    const activityMap = Object.fromEntries(
+      activity.map(({ _id, lastMessageAt }) => [
+        _id,
+        lastMessageAt,
+      ])
+    );
+
+    acknowledge?.({
+      success: true,
+      activity: activityMap,
+    });
+  } catch (error) {
+    console.error("Error loading conversation activity:", error.message);
+
+    acknowledge?.({
+      success: false,
+      error: "Could not load conversation activity.",
+    });
+  }
+});
 socket.on("mark-messages-read", async ({ contactId } = {}, acknowledge) => {
   try {
     const validRecipient = await isValidChatRecipient(
