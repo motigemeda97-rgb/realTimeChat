@@ -1,18 +1,104 @@
-# React + Vite
+# \# MotiChat Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+# 
 
-Currently, two official plugins are available:
+# The frontend of MotiChat, a real-time messaging application built with React and Vite.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+# 
 
-## React Compiler
+# \## Tech Stack
 
-The React Compiler is enabled on this template. See [this documentation](https://react.dev/learn/react-compiler) for more information.
+# 
 
-Note: This will impact Vite dev & build performances.
+# \- React 19
 
-## Expanding the Oxlint configuration
+# \- Vite
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+# \- Clerk Authentication
+
+# \- Socket.IO Client
+
+# \- CSS
+
+# 
+
+# \## Features
+
+# 
+
+# \- User authentication
+
+# \- Contact discovery
+
+# \- Real-time messaging
+
+# \- Conversation history
+
+# \- Unread message counts
+
+# \- Read-message tracking
+
+# \- Live connection status
+
+# 
+
+# \## Setup
+
+# 
+
+# From the frontend directory:
+
+# 
+
+# ```bash
+
+# npm install
+
+# ```
+
+# 
+
+# Create a `.env` file using `.env.example` and configure:
+
+# 
+
+# ```env
+
+# VITE\_SOCKET\_URL=http://localhost:3000
+
+# VITE\_CLERK\_PUBLISHABLE\_KEY=your\_clerk\_publishable\_key
+
+# ```
+
+# 
+
+# Start the development server:
+
+# 
+
+# ```bash
+
+# npm run dev
+
+# ```
+
+# 
+
+# Build for production:
+
+# 
+
+# ```bash
+
+# npm run build
+
+# ```
+
+# 
+
+# \## Related Project
+
+# 
+
+# See the \[main MotiChat repository](https://github.com/motigemeda97-rgb/realTimeChat) for backend setup, architecture, screenshots, and full documentation.
+
