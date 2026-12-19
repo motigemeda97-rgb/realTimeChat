@@ -41,7 +41,19 @@ MotiChat allows users to discover other registered users and communicate through
 \- Connection and reconnection handling
 
 \- Duplicate-message protection
+## Screenshots
 
+### Login
+![MotiChat Login](screenshots/login.png)
+
+### Sign In
+![MotiChat Sign In](screenshots/sign_in.png)
+
+### Create New Conversation
+![Create New Conversation](screenshots/creat_new.png)
+
+### Chat Interface
+![MotiChat Chat Interface](screenshots/chat_interface.png)
 
 
 \## 🛠️ Tech Stack
